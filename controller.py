@@ -130,6 +130,50 @@ def is_node_ready(node) -> bool:
 def utc_now() -> float:
     return datetime.now(timezone.utc).timestamp()
 
+HARD_RESET_ANNOTATION = "node.vmd1.dev/hard-reset-requested"
+
+def record_event(node_name: str, reason: str, message: str, warning: bool = False):
+    """Record a Node event (nodectl hard-reset reports the outcome through it)."""
+    now = datetime.now(timezone.utc)
+    ev = client.CoreV1Event(
+        metadata=client.V1ObjectMeta(generate_name=f"{node_name}.", namespace="default"),
+        involved_object=client.V1ObjectReference(kind="Node", name=node_name, api_version="v1"),
+        reason=reason, message=message, type="Warning" if warning else "Normal",
+        first_timestamp=now, last_timestamp=now, count=1,
+        source=client.V1EventSource(component="oci-reboot-controller"),
+    )
+    try:
+        v1.create_namespaced_event("default", ev)
+    except Exception as e:
+        logger.warning(f"Could not record event for '{node_name}': {e}")
+
+def handle_hard_reset(node, compute_client, instance_map: dict) -> bool:
+    """
+    Honor a platform-neutral hard-reset request (`nodectl hard-reset`): the annotation is set on the Node, we send the same OCI
+    RESET used for NotReady nodes, clear the annotation and record the result. Returns True if a request was present.
+    """
+    ann = (node.metadata.annotations or {}).get(HARD_RESET_ANNOTATION)
+    if not ann:
+        return False
+    name = node.metadata.name
+    instance_id = instance_map.get(name)
+    if not instance_id:
+        msg = f"hard-reset requested at {ann}, but no running OCI instance named '{name}' was found"
+        logger.error(msg)
+        record_event(name, "HardResetFailed", msg, warning=True)
+    elif force_reboot(compute_client, instance_id, name):
+        last_rebooted[name] = utc_now()
+        not_ready_since.pop(name, None)
+        record_event(name, "HardReset", f"OCI RESET sent (requested at {ann})")
+    else:
+        record_event(name, "HardResetFailed", f"OCI RESET failed (requested at {ann}); see the controller log", warning=True)
+    # clear the request either way: nodectl reports the outcome from the event and the node coming back, and a retry is a new request
+    try:
+        v1.patch_node(name, {"metadata": {"annotations": {HARD_RESET_ANNOTATION: None}}})
+    except Exception as e:
+        logger.error(f"Could not clear {HARD_RESET_ANNOTATION} on '{name}': {e}")
+    return True
+
 # ── State tracking ───────────────────────────────────────────────────
 not_ready_since: dict[str, float] = {}
 last_rebooted:   dict[str, float] = {}
@@ -171,6 +215,9 @@ def reconcile():
 
         for node in account_node_list:
             name = node.metadata.name
+
+            if handle_hard_reset(node, compute_client, instance_map):
+                continue
 
             if is_node_ready(node):
                 if name in not_ready_since:
