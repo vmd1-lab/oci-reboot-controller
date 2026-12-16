@@ -1,0 +1,13 @@
+name: Image
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'renovate.json']
+  workflow_dispatch:
+jobs:
+  image:
+    uses: vmd1-lab/.github/.github/workflows/image.yaml@main
+    permissions:
+      contents: read
+      packages: write
