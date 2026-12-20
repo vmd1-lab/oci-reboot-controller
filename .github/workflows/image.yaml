@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 jobs:
   image:
-    uses: vmd1-lab/.github/.github/workflows/image.yaml@main
+    uses: vmd1-lab/.github/.github/workflows/image.yaml@17fe90660f82134673bfeb1aaf77cc2859f83eba # main
     permissions:
       contents: read
       packages: write
